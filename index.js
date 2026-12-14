@@ -65,21 +65,46 @@ export async function unpublish(file, nonce) {
   }
 }
 
+export function getLaunchUrl(ctx, base) {
+  if (typeof ctx.connection.authenticatedUrl === 'function') {
+    return ctx.connection.authenticatedUrl(base)
+  }
+
+  // Since DSH 0.3, the Host's Token plugin contributes the login URL here.
+  const entries = []
+  ctx.emit(ctx.webServer, 'webserver/entry-url', base, entries)
+  const prefix = `${base}?token=`
+  for (const { url } of entries) {
+    if (typeof url === 'string' && url.startsWith(prefix) && /^[A-Za-z0-9_-]+$/.test(url.slice(prefix.length))) {
+      return url
+    }
+  }
+  throw new Error('the DSH Host did not advertise a loopback token login URL')
+}
+
 export function apply(ctx) {
   const nonce = randomUUID()
   const directory = privateDirectory()
-  const base = `http://127.0.0.1:${ctx.webServer.port}/`
   let live = true
-  let published
-  const ready = (async () => {
-    const launch = await protectUrl(ctx.connection.authenticatedUrl(base), directory)
-    const file = await publish(directory, { version: 1, pid: process.pid, nonce, url: base, launch })
-    if (live) published = file
-    else await unpublish(file, nonce)
-  })().catch((error) => { console.error(`emacs-dsh: bridge unavailable: ${String(error)}`) })
+  let publishing
+  const report = (error) => { console.error(`emacs-dsh: bridge unavailable: ${String(error)}`) }
+  const start = () => {
+    if (!live) return
+    publishing = (async () => {
+      const base = `http://127.0.0.1:${ctx.webServer.port}/`
+      const launch = await protectUrl(getLaunchUrl(ctx, base), directory)
+      return publish(directory, { version: 1, pid: process.pid, nonce, url: base, launch })
+    })().catch(report)
+  }
+
   ctx.effect(() => async () => {
     live = false
-    await ready
-    if (published) await unpublish(published, nonce)
+    const file = await publishing
+    if (file) await unpublish(file, nonce)
   }, 'emacs-dsh-host-bridge')
+
+  // The listener and the Token plugin may still be starting during apply.
+  const settled = ctx.get?.('loader')?.await?.()
+  if (settled) settled.then(start, report)
+  else start()
 }

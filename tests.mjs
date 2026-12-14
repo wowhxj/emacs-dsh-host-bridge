@@ -4,9 +4,62 @@ import { mkdtemp, readFile, chmod, rm, access } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { protectUrl, publish, unpublish } from './index.js'
+import { apply, getLaunchUrl, protectUrl, publish, unpublish } from './index.js'
 
-const url = 'http://127.0.0.1:19387/?token=test-secret'
+const base = 'http://127.0.0.1:19387/'
+const url = `${base}?token=test-secret`
+
+test('DSH 0.3 bridge uses the token link from the WebServer entry event', () => {
+  const ctx = {
+    connection: {},
+    webServer: {},
+    emit(server, event, root, entries) {
+      assert.equal(server, this.webServer)
+      assert.equal(event, 'webserver/entry-url')
+      assert.equal(root, base)
+      entries.push({ url: base }, { url: `http://127.0.0.1:9999/?token=wrong-port` },
+                   { url: `${url}&token=duplicate` }, { url })
+    },
+  }
+  assert.equal(getLaunchUrl(ctx, base), url)
+})
+
+test('DSH 0.3 bridge refuses to publish without a local token link', () => {
+  const ctx = {
+    connection: {},
+    webServer: {},
+    emit(_server, _event, _root, entries) {
+      entries.push({ url: 'https://example.invalid/?token=remote-only' }, { url: base })
+    },
+  }
+  assert.throws(() => getLaunchUrl(ctx, base), /did not advertise a loopback token login URL/)
+})
+
+test('older DSH bridge still uses connection.authenticatedUrl', () => {
+  const ctx = {
+    connection: {
+      authenticatedUrl(root) {
+        assert.equal(root, base)
+        return url
+      },
+    },
+  }
+  assert.equal(getLaunchUrl(ctx, base), url)
+})
+
+test('bridge unload during Host startup prevents late publication', async () => {
+  let finishStartup
+  let dispose
+  const settled = new Promise((resolve) => { finishStartup = resolve })
+  apply({
+    get: (key) => key === 'loader' ? { await: () => settled } : undefined,
+    effect: (setup) => { dispose = setup() },
+    get webServer() { assert.fail('bridge accessed WebServer after unload') },
+  })
+  await dispose()
+  finishStartup()
+  await settled
+})
 
 test('bridge publishes atomically and unpublishes only matching nonce', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'emacs-dsh-'))
