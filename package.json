@@ -1,6 +1,6 @@
 {
   "name": "emacs-dsh-host-bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Private local discovery for agent-dash and the existing DSH Host",
   "keywords": ["dsh", "dsh-plugin", "emacs", "agent-dash"],
   "repository": {
